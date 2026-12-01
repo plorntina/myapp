@@ -38,7 +38,9 @@ jobs:
       - name: Run container
         run: |
           podman run -d --name myapp-test -p 8080:8080 myapp:${{ github.sha }}
-          sleep 8
+          sleep 5
+          podman ps -a
+          podman logs myapp-test
 
       - name: Smoke test
         run: curl --fail http://localhost:8080/health
