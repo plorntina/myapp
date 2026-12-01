@@ -1,0 +1,100 @@
+name: CI-CD Pipeline
+
+on:
+  push:
+    branches: [main, tambah-ci]
+  pull_request:
+    branches: [main]
+
+jobs:
+  ci:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          pip install -r requirements.txt
+          pip install pytest
+
+      - name: Run tests
+        run: pytest
+
+      - name: Install Podman
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y podman
+
+      - name: Build container image
+        run: podman build -t myapp:${{ github.sha }} -f Containerfile .
+
+      - name: Run container
+        run: |
+          podman run -d --name myapp-test -p 8080:8080 myapp:${{ github.sha }}
+          sleep 8
+
+      - name: Smoke test
+        run: curl --fail http://localhost:8080/health
+
+      - name: Remove test container
+        if: always()
+        run: podman rm -f myapp-test || true
+
+      - name: Save image
+        run: podman save -o image.tar myapp:${{ github.sha }}
+
+      - name: Scan image with Trivy
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          input: image.tar
+          severity: CRITICAL,HIGH
+          exit-code: "1"
+          ignore-unfixed: true
+
+      - name: Upload image artifact
+        if: github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@v4
+        with:
+          name: image
+          path: image.tar
+          retention-days: 1
+
+  delivery:
+    needs: ci
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main'
+
+    steps:
+      - name: Download image artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: image
+
+      - name: Install Podman
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y podman
+
+      - name: Load image
+        run: podman load -i image.tar
+
+      - name: Login to Docker Hub
+        run: |
+          echo "${{ secrets.DOCKERHUB_TOKEN }}" | podman login docker.io -u "${{ vars.DOCKERHUB_USERNAME }}" --password-stdin
+
+      - name: Tag image
+        run: |
+          podman tag localhost/myapp:${{ github.sha }} docker.io/${{ vars.DOCKERHUB_USERNAME }}/myapp:${{ github.sha }}
+          podman tag localhost/myapp:${{ github.sha }} docker.io/${{ vars.DOCKERHUB_USERNAME }}/myapp:latest
+
+      - name: Push image
+        run: |
+          podman push docker.io/${{ vars.DOCKERHUB_USERNAME }}/myapp:${{ github.sha }}
+          podman push docker.io/${{ vars.DOCKERHUB_USERNAME }}/myapp:latest
