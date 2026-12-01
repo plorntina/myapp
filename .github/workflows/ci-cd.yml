@@ -37,13 +37,23 @@ jobs:
 
       - name: Run container
         run: |
-          podman run -d --name myapp-test -p 8080:8080 myapp:${{ github.sha }}
-          sleep 5
+          podman run -d --name myapp-test --network host myapp:${{ github.sha }}
           podman ps -a
+          sleep 3
           podman logs myapp-test
 
       - name: Smoke test
-        run: curl --fail http://localhost:8080/health
+        run: |
+          for i in $(seq 1 30); do
+            if curl --fail http://127.0.0.1:8080/health; then
+              echo "Smoke test berhasil!"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "Aplikasi gagal merespons."
+          podman logs myapp-test
+          exit 1
 
       - name: Remove test container
         if: always()
